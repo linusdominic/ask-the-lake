@@ -1,0 +1,37 @@
+# The people the evaluation, the demo and the end-to-end tests ask questions as.
+# A persona becomes a signed token: the subject and the groups claim. Groups that are
+# not in governance/policy.yaml (employees) are ignored by the governed path.
+
+personas:
+  west:
+    subject: maria.west@wrenfield.example
+    groups: [analysts-west, employees]
+    description: Regional analyst, West
+  south:
+    subject: sam.south@wrenfield.example
+    groups: [analysts-south, employees]
+    description: Regional analyst, South
+  midwest:
+    subject: mina.midwest@wrenfield.example
+    groups: [analysts-midwest, employees]
+    description: Regional analyst, Midwest
+  northeast:
+    subject: noor.northeast@wrenfield.example
+    groups: [analysts-northeast, employees]
+    description: Regional analyst, Northeast
+  finance:
+    subject: fatima.finance@wrenfield.example
+    groups: [finance, employees]
+    description: Finance, all regions, no borrower identifiers
+  compliance:
+    subject: carl.compliance@wrenfield.example
+    groups: [compliance, employees]
+    description: Compliance, all regions, including borrower identifiers
+  two_groups:
+    subject: tess.twogroups@wrenfield.example
+    groups: [analysts-west, analysts-south]
+    description: In two data groups. Refused.
+  no_group:
+    subject: nick.nogroup@wrenfield.example
+    groups: [employees]
+    description: An employee with no data group. Refused.

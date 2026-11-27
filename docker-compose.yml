@@ -1,0 +1,118 @@
+# The local stack: an AWS emulator and its Athena engine, the agent, the MCP server and a
+# pinned Terraform, on a private network.
+#
+# Nothing here has AWS credentials. The emulator accepts any non-empty key pair; every
+# container is given the literal pair test/test, the emulator's endpoint and empty
+# credential files. ~/.aws is not mounted anywhere.
+
+name: ask-the-lake
+
+x-emulator-env: &emulator-env
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_REGION: us-east-1
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_ENDPOINT_URL: http://floci:4566
+  AWS_SHARED_CREDENTIALS_FILE: /dev/null
+  AWS_CONFIG_FILE: /dev/null
+  AWS_EC2_METADATA_DISABLED: "true"
+
+services:
+  floci:
+    image: floci/floci:2.5.0
+    ports:
+      # Loopback only, and not the emulator's default 4566.
+      - "127.0.0.1:${EMULATOR_PORT:-45680}:4566"
+    environment:
+      FLOCI_HOSTNAME: floci
+      FLOCI_STORAGE_MODE: memory
+      FLOCI_DEFAULT_REGION: us-east-1
+      # Athena queries are executed by the duck service below. Naming it here means the
+      # emulator does not start a container of its own, so it needs no Docker socket.
+      FLOCI_SERVICES_DUCK_URL: http://duck:3000
+    depends_on:
+      - duck
+    mem_limit: 1g
+    cpus: 2
+    healthcheck:
+      # The image has no curl, wget or grep; bash can open the socket itself.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4566 && printf 'GET /_floci/health HTTP/1.0\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *200* ]]"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The emulator's Athena engine: DuckDB reading the Parquet files from the emulator's S3.
+  # Pinned, because the emulator's default for this image is the moving tag "latest".
+  duck:
+    image: floci/floci-duck:0.4.1
+    environment:
+      FLOCI_DUCK_S3_ACCESS_KEY: test
+      FLOCI_DUCK_S3_SECRET_KEY: test
+      FLOCI_DUCK_S3_REGION: us-east-1
+    mem_limit: 768m
+    cpus: 2
+
+  terraform:
+    image: hashicorp/terraform:1.17.2
+    profiles: ["tools"]
+    working_dir: /workspace/infra/envs/local
+    volumes:
+      - .:/workspace
+      - terraform-plugins:/plugin-cache
+    environment:
+      <<: *emulator-env
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TF_PLUGIN_CACHE_DIR: /plugin-cache
+      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: "1"
+    mem_limit: 1g
+
+  # The agent: the same image and contract AgentCore Runtime runs in production.
+  agent: &app
+    image: ask-the-lake:local
+    build: .
+    profiles: ["app"]
+    depends_on:
+      floci:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AGENT_PORT:-45681}:8080"
+    env_file:
+      # Written by `make deploy` from the Terraform outputs.
+      - path: .run/stack.env
+        required: false
+    environment:
+      <<: *emulator-env
+      LAKE_SERVE: agent
+      # No language model is called in the local stack. See src/ask_the_lake/scripted.py.
+      LAKE_MODEL: ${LAKE_MODEL:-scripted}
+      LAKE_JWT_PUBLIC_KEY_FILE: /run/ask-the-lake/jwt-public.pem
+    volumes:
+      # Public half of the development issuer's key pair. The private half stays on the host.
+      - ./.run/dev-issuer/public.pem:/run/ask-the-lake/jwt-public.pem:ro
+    mem_limit: 512m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ping', timeout=2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  # The same tools as an MCP server, for other agents and BI tools.
+  mcp:
+    <<: *app
+    ports:
+      - "127.0.0.1:${MCP_PORT:-45682}:8000"
+    environment:
+      <<: *emulator-env
+      LAKE_SERVE: mcp
+      LAKE_MODEL: scripted
+      LAKE_JWT_PUBLIC_KEY_FILE: /run/ask-the-lake/jwt-public.pem
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+volumes:
+  terraform-plugins:
