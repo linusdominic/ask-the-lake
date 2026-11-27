@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # No job has AWS credentials. Every step that speaks an AWS protocol goes through
+  # the Makefile, which pins dummy keys and a loopback endpoint and refuses to run
+  # otherwise (scripts/preflight.sh).
+  UV_VERSION: "0.13.6"
+
+jobs:
+  static:
+    name: lint, types, unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: make lint
+      - run: make test
+
+  terraform:
+    name: terraform fmt, validate, mocked plan of the AWS root
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: make tf-fmt
+      - run: make tf-validate
+      - run: make tf-test
+
+  end-to-end:
+    name: local stack, end-to-end tests, evaluation gate
+    runs-on: ubuntu-24.04
+    needs: [static, terraform]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --frozen
+
+      - run: make up
+      - run: make deploy
+      - run: make e2e
+      # The release gate: exits non-zero on a wrong answer, a failed attack case or a leak.
+      - run: make eval
+
+      - name: Keep the evaluation results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-results
+          path: results/
+          if-no-files-found: ignore
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile app logs --no-color --tail 300 floci duck agent mcp
+
+      - run: make down
+        if: always()
