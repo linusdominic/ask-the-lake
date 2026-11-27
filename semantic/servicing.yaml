@@ -1,0 +1,136 @@
+# Subject area: servicing. What was due, what was paid, and which loans are on a
+# hardship plan. Same structure as lending.yaml.
+
+subject_area: servicing
+description: Scheduled payments and hardship plans on Wrenfield Lending's loans.
+
+tables:
+  - name: payments
+    description: One row per scheduled monthly payment that has fallen due, with what was actually paid.
+    grain: one row per loan per due date
+    primary_key: payment_id
+    synonyms: [installments, repayments, collections]
+    columns:
+      - {name: payment_id, type: string, description: Payment key.}
+      - {name: loan_id, type: string, description: The loan. Joins to loans.}
+      - {name: region, type: string, description: Region of the loan's booking branch.}
+      - {name: due_date, type: date, description: Date the payment was due.}
+      - {name: status, type: string, description: "on_time, late (paid after the due date) or missed (not paid)."}
+      - {name: days_late, type: int, unit: days, description: Days between the due date and the payment. Zero for on_time and missed.}
+      - {name: amount_due, type: double, unit: usd, description: Scheduled payment.}
+      - {name: amount_paid, type: double, unit: usd, description: Cash received against this payment, excluding late fees. Zero when missed.}
+      - {name: principal_paid, type: double, unit: usd, description: Part of amount_paid applied to principal.}
+      - {name: interest_paid, type: double, unit: usd, description: Part of amount_paid applied to interest.}
+      - {name: late_fee, type: double, unit: usd, description: Late fee charged. Zero unless status is late.}
+      - {name: method, type: string, description: "ach, card or check. none when missed."}
+
+  - name: hardship_plans
+    description: One row per hardship plan agreed with a borrower who cannot meet the contract terms.
+    grain: one row per plan
+    primary_key: plan_id
+    synonyms: [forbearance, payment relief, workout plans]
+    columns:
+      - {name: plan_id, type: string, description: Plan key.}
+      - {name: loan_id, type: string, description: The loan. Joins to loans.}
+      - {name: region, type: string, description: Region of the loan's booking branch.}
+      - {name: plan_type, type: string, description: "deferral, reduced_payment or term_extension."}
+      - {name: start_date, type: date, description: First day of the plan.}
+      - {name: end_date, type: date, description: Last day of the plan.}
+      - {name: monthly_relief_amount, type: double, unit: usd, description: Reduction in the monthly payment while the plan runs.}
+      - {name: status, type: string, description: "active, completed or broken (the borrower missed the plan's terms)."}
+
+joins:
+  - {left: payments.loan_id, right: loans.loan_id, relationship: many_to_one, description: Each payment belongs to one loan.}
+  - {left: hardship_plans.loan_id, right: loans.loan_id, relationship: many_to_one, description: Each plan covers one loan.}
+
+metrics:
+  - name: cash_collected
+    label: Cash collected
+    table: payments
+    unit: usd
+    synonyms: [collections, payments received, cash in]
+    description: Cash received against scheduled payments. Late fees are not included.
+    expression: SUM(amount_paid)
+    time_column: due_date
+    dimensions: [region, status, method]
+
+  - name: collection_rate
+    label: Collection rate
+    table: payments
+    unit: ratio
+    synonyms: [collected versus due, cash collection rate, collection efficiency]
+    description: Cash received divided by the amount that fell due, over the same payments.
+    expression: SUM(amount_paid) / NULLIF(SUM(amount_due), 0)
+    time_column: due_date
+    dimensions: [region, method]
+
+  - name: on_time_payment_rate
+    label: On-time payment rate
+    table: payments
+    unit: ratio
+    synonyms: [on time rate, punctuality, paid on time share]
+    description: Payments made on or before the due date, divided by all payments that fell due. Late and missed payments both count against it.
+    expression: CAST(COUNT(*) FILTER (WHERE status = 'on_time') AS DOUBLE) / NULLIF(COUNT(*), 0)
+    time_column: due_date
+    dimensions: [region]
+
+  - name: missed_payments
+    label: Missed payments
+    table: payments
+    unit: count
+    synonyms: [skipped payments, unpaid installments]
+    description: Scheduled payments that were not paid at all. Late payments are not missed.
+    expression: COUNT(*)
+    filters: ["status = 'missed'"]
+    time_column: due_date
+    dimensions: [region]
+
+  - name: interest_income
+    label: Interest income
+    table: payments
+    unit: usd
+    synonyms: [interest collected, interest revenue]
+    description: Interest portion of cash received.
+    expression: SUM(interest_paid)
+    time_column: due_date
+    dimensions: [region, method]
+
+  - name: late_fee_income
+    label: Late fee income
+    table: payments
+    unit: usd
+    synonyms: [late fees, fee income, penalty fees]
+    description: Late fees charged on payments made after the due date.
+    expression: SUM(late_fee)
+    time_column: due_date
+    dimensions: [region, method]
+
+  - name: active_hardship_plans
+    label: Active hardship plans
+    table: hardship_plans
+    unit: count
+    synonyms: [loans in hardship, open forbearance, hardship count]
+    description: Hardship plans currently running. Completed and broken plans are not counted.
+    expression: COUNT(*)
+    filters: ["status = 'active'"]
+    time_column: start_date
+    dimensions: [region, plan_type]
+
+examples:
+  - question: What was the on-time payment rate each month in 2026?
+    metric: on_time_payment_rate
+    sql: >-
+      SELECT CAST(DATE_TRUNC('month', due_date) AS DATE) AS month,
+             CAST(COUNT(*) FILTER (WHERE status = 'on_time') AS DOUBLE) / NULLIF(COUNT(*), 0) AS on_time_payment_rate
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+  - question: Cash collected by product
+    metric: cash_collected
+    sql: >-
+      SELECT l.product, SUM(p.amount_paid) AS cash_collected
+      FROM payments AS p
+      JOIN loans AS l ON l.loan_id = p.loan_id
+      GROUP BY l.product
+      ORDER BY l.product

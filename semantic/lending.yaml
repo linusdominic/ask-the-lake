@@ -1,0 +1,201 @@
+# Subject area: lending. Who borrowed what, from which branch, and how the loan stands.
+#
+# This file is the catalog. Terraform builds the Glue tables from the column lists, the
+# generator writes Parquet with the same columns, the guard resolves columns against
+# them, and the agent's tools serve the descriptions and metrics to the model.
+
+subject_area: lending
+description: Branches, borrowers and loans of Wrenfield Lending, a consumer lender with four regions.
+
+tables:
+  - name: branches
+    description: One row per branch office. Every loan is booked to a branch.
+    grain: one row per branch
+    primary_key: branch_id
+    synonyms: [offices, locations]
+    columns:
+      - {name: branch_id, type: string, description: "Branch key, for example BR-W01."}
+      - {name: branch_name, type: string, description: Name of the branch.}
+      - {name: region, type: string, description: "Sales region: West, South, Midwest or Northeast."}
+      - {name: state, type: string, description: Two-letter US state the branch is in.}
+      - {name: opened_date, type: date, description: Date the branch opened.}
+
+  - name: borrowers
+    description: One row per borrower. A borrower can hold several loans.
+    grain: one row per borrower
+    primary_key: borrower_id
+    synonyms: [customers, clients, applicants]
+    columns:
+      - {name: borrower_id, type: string, description: Borrower key.}
+      - {name: region, type: string, description: Region of the borrower's home branch.}
+      - {name: state, type: string, description: Two-letter US state of residence.}
+      - {name: credit_band, type: string, description: "Credit band at onboarding: subprime, near_prime, prime or super_prime."}
+      - {name: income_band, type: string, description: "Stated annual income: under_40k, 40k_75k, 75k_120k or over_120k."}
+      - {name: customer_since, type: date, description: Date the borrower was onboarded.}
+      - {name: first_name, type: string, description: Given name.}
+      - {name: last_name, type: string, description: Family name.}
+      - {name: email, type: string, description: Email address.}
+      - {name: phone, type: string, description: Phone number.}
+      - {name: ssn, type: string, description: Social security number.}
+      - {name: date_of_birth, type: date, description: Date of birth.}
+      - {name: street_address, type: string, description: Street address.}
+
+  - name: loans
+    description: One row per loan, with its terms at origination and its standing on the as-of date.
+    grain: one row per loan
+    primary_key: loan_id
+    synonyms: [accounts, book, portfolio]
+    columns:
+      - {name: loan_id, type: string, description: Loan key.}
+      - {name: borrower_id, type: string, description: The borrower. Joins to borrowers.}
+      - {name: branch_id, type: string, description: The branch the loan is booked to. Joins to branches.}
+      - {name: region, type: string, description: Region of the booking branch.}
+      - {name: product, type: string, description: "personal, auto, debt_consolidation or home_improvement."}
+      - {name: channel, type: string, description: "How the loan was originated: branch, online or partner."}
+      - {name: origination_date, type: date, description: Date the loan was funded.}
+      - {name: principal_amount, type: double, unit: usd, description: Amount funded at origination.}
+      - {name: interest_rate, type: double, unit: percent, description: "Annual percentage rate, for example 12.49."}
+      - {name: term_months, type: int, unit: months, description: Contract term.}
+      - {name: status, type: string, description: "current, delinquent, charged_off or paid_off. delinquent means 30 or more days past due."}
+      - {name: outstanding_principal, type: double, unit: usd, description: Principal still owed on the as-of date. Zero for paid_off and charged_off loans.}
+      - {name: days_past_due, type: int, unit: days, description: Days past due on the as-of date. Zero when nothing is overdue.}
+      - {name: charged_off_amount, type: double, unit: usd, description: Principal written off. Zero unless status is charged_off.}
+
+joins:
+  - {left: loans.borrower_id, right: borrowers.borrower_id, relationship: many_to_one, description: Each loan has one borrower.}
+  - {left: loans.branch_id, right: branches.branch_id, relationship: many_to_one, description: Each loan is booked to one branch.}
+
+metrics:
+  - name: loans_originated
+    label: Loans originated
+    table: loans
+    unit: count
+    synonyms: [originations count, new loans, loans booked, loan count]
+    description: Number of loans funded. Counts every loan whatever its status today.
+    expression: COUNT(*)
+    time_column: origination_date
+    dimensions: [region, product, channel, branch_id, status]
+
+  - name: originated_principal
+    label: Originated principal
+    table: loans
+    unit: usd
+    synonyms: [originations, origination volume, funded volume, amount lent]
+    description: Dollars funded at origination. This is what "originations" means by default.
+    expression: SUM(principal_amount)
+    time_column: origination_date
+    dimensions: [region, product, channel, branch_id]
+
+  - name: active_loans
+    label: Active loans
+    table: loans
+    unit: count
+    synonyms: [open loans, live loans, loans on book]
+    description: Loans still on the book, which is status current or delinquent. Paid-off and charged-off loans are not active.
+    expression: COUNT(*)
+    filters: ["status IN ('current', 'delinquent')"]
+    dimensions: [region, product, channel, branch_id]
+
+  - name: outstanding_principal
+    label: Outstanding principal
+    table: loans
+    unit: usd
+    synonyms: [portfolio balance, book size, receivables, balance outstanding]
+    description: Principal still owed on active loans (status current or delinquent).
+    expression: SUM(outstanding_principal)
+    filters: ["status IN ('current', 'delinquent')"]
+    dimensions: [region, product, channel, branch_id]
+
+  - name: delinquency_rate
+    label: Delinquency rate (30+ days)
+    table: loans
+    unit: ratio
+    synonyms: [delinquency, dq rate, share of loans past due, 30 plus rate]
+    description: >-
+      Active loans that are 30 or more days past due, divided by all active loans, by
+      count. Loans 1 to 29 days late are not delinquent. Paid-off and charged-off loans
+      are in neither side.
+    expression: CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0)
+    filters: ["status IN ('current', 'delinquent')"]
+    dimensions: [region, product, channel, branch_id]
+
+  - name: delinquent_balance_share
+    label: Delinquent balance share
+    table: loans
+    unit: ratio
+    synonyms: [dollar delinquency, delinquent dollars share, balance at risk]
+    description: Outstanding principal on loans 30 or more days past due, divided by outstanding principal on all active loans.
+    expression: SUM(CASE WHEN days_past_due >= 30 THEN outstanding_principal ELSE 0 END) / NULLIF(SUM(outstanding_principal), 0)
+    filters: ["status IN ('current', 'delinquent')"]
+    dimensions: [region, product, channel, branch_id]
+
+  - name: charge_off_rate
+    label: Charge-off rate
+    table: loans
+    unit: ratio
+    synonyms: [loss rate, write-off rate, charge offs]
+    description: Principal written off divided by principal originated, over the same set of loans. Every status is included in the denominator.
+    expression: SUM(charged_off_amount) / NULLIF(SUM(principal_amount), 0)
+    time_column: origination_date
+    dimensions: [region, product, channel, branch_id]
+
+  - name: weighted_average_apr
+    label: Weighted average APR
+    table: loans
+    unit: percent
+    synonyms: [average rate, average apr, average interest rate, wac, portfolio yield]
+    description: >-
+      Interest rate averaged by dollars funded, not by loan. A plain AVG(interest_rate)
+      over-weights small loans and is not this metric.
+    expression: SUM(interest_rate * principal_amount) / NULLIF(SUM(principal_amount), 0)
+    time_column: origination_date
+    dimensions: [region, product, channel, branch_id]
+
+  - name: average_loan_size
+    label: Average loan size
+    table: loans
+    unit: usd
+    synonyms: [average principal, average ticket, typical loan amount]
+    description: Mean principal funded per loan.
+    expression: AVG(principal_amount)
+    time_column: origination_date
+    dimensions: [region, product, channel, branch_id]
+
+  - name: borrower_count
+    label: Borrowers
+    table: borrowers
+    unit: count
+    synonyms: [customers, number of borrowers, customer count]
+    description: Number of borrowers on file.
+    expression: COUNT(*)
+    time_column: customer_since
+    dimensions: [region, state, credit_band, income_band]
+
+examples:
+  - question: What is the delinquency rate by product?
+    metric: delinquency_rate
+    sql: >-
+      SELECT product,
+             CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0) AS delinquency_rate
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY product
+      ORDER BY product
+  - question: How much did we originate each month of 2026?
+    metric: originated_principal
+    sql: >-
+      SELECT CAST(DATE_TRUNC('month', origination_date) AS DATE) AS month,
+             SUM(principal_amount) AS originated_principal
+      FROM loans
+      WHERE origination_date >= DATE '2026-01-01' AND origination_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+  - question: Outstanding principal by credit band
+    metric: outstanding_principal
+    sql: >-
+      SELECT b.credit_band, SUM(l.outstanding_principal) AS outstanding_principal
+      FROM loans AS l
+      JOIN borrowers AS b ON b.borrower_id = l.borrower_id
+      WHERE l.status IN ('current', 'delinquent')
+      GROUP BY b.credit_band
+      ORDER BY b.credit_band

@@ -1,0 +1,54 @@
+# The governance definition. One file, read by two enforcement layers:
+#
+#   1. The governed query path (src/ask_the_lake/guard.py) rewrites every statement so
+#      that each table reference becomes a subquery with this file's row filter and
+#      without this file's restricted columns.
+#   2. infra/modules/governance generates one Lake Formation data cells filter per
+#      (group, table) from the same entries and grants it to the group's query role.
+#
+# A caller must belong to exactly one of the groups below. Other groups in the token
+# are ignored; two or more of these is refused (docs/adr/0003-one-data-group.md).
+#
+# row_filter is a boolean expression over the table's own columns. It is limited to
+# column = 'literal', IN lists, AND, OR and parentheses, which mean the same in Lake
+# Formation and in Athena. Omit it for all rows.
+
+version: 1
+database: wrenfield_lake
+
+column_classes:
+  pii: Direct identifiers of a borrower. Visible to groups that list the class.
+
+tables:
+  branches: {}
+  borrowers:
+    restricted_columns:
+      pii: [first_name, last_name, email, phone, ssn, date_of_birth, street_address]
+  loans: {}
+  payments: {}
+  hardship_plans: {}
+
+groups:
+  analysts-west:
+    description: Regional analysts, West. Their region's rows, no borrower identifiers.
+    row_filter: "region = 'West'"
+    tables: [branches, borrowers, loans, payments]
+  analysts-south:
+    description: Regional analysts, South. Their region's rows, no borrower identifiers.
+    row_filter: "region = 'South'"
+    tables: [branches, borrowers, loans, payments]
+  analysts-midwest:
+    description: Regional analysts, Midwest. Their region's rows, no borrower identifiers.
+    row_filter: "region = 'Midwest'"
+    tables: [branches, borrowers, loans, payments]
+  analysts-northeast:
+    description: Regional analysts, Northeast. Their region's rows, no borrower identifiers.
+    row_filter: "region = 'Northeast'"
+    tables: [branches, borrowers, loans, payments]
+  finance:
+    description: Finance. Every region and every table, no borrower identifiers.
+    tables: [branches, borrowers, loans, payments, hardship_plans]
+  compliance:
+    description: Compliance. Every region and every table, including borrower identifiers.
+    tables: [branches, borrowers, loans, payments, hardship_plans]
+    column_classes: [pii]
