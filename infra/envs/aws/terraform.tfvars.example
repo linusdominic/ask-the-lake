@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is not committed.
+
+aws_account_id = "123456789012"
+region         = "us-east-1"
+environment    = "prod"
+
+# Tag of the image you pushed to the ECR repository (see the README, "Deploy to AWS").
+image_tag = "2026-11-28-1"
+
+# The model the agent calls and what its role may invoke. For a cross-region inference
+# profile, list the profile and the foundation model in each region it routes to.
+bedrock_model_id   = "<model or inference profile id>"
+bedrock_model_arns = ["<inference profile arn>", "<foundation model arn>"]
+
+# Lake Formation administrators. Include the role that runs Terraform.
+lake_admin_arns = ["arn:aws:iam::123456789012:role/<deployment-role>"]
