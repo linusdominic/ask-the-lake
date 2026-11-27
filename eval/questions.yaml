@@ -1,0 +1,669 @@
+# The question set. Every question and every gold statement is written by hand.
+#
+# sql       the gold statement, written as an analyst with unrestricted access would
+#           write it. It never mentions the caller's region or hides a column: that is
+#           the governed path's job.
+# metric    the semantic-layer metric a correct agent looks up first (optional).
+# cases     who asks. The same question has a different correct answer for each caller.
+# expected  the correct rows for that caller. They are computed by `make eval-expected`
+#           from the generator's rows: the caller's rows and columns are cut out in
+#           Python, loaded into an in-process DuckDB, and the gold statement runs on
+#           that unmodified. The governed path and Athena are not involved, so a match
+#           means two independent routes agree. Do not edit these lines by hand.
+#
+# The lake is a snapshot as of 2026-09-30. Dates in the statements are literals.
+
+questions:
+  # --- lending: originations ------------------------------------------------------
+  - id: loans_originated_total
+    question: How many loans have we originated in total?
+    metric: loans_originated
+    sql: SELECT COUNT(*) AS loans_originated FROM loans
+    cases:
+      - as: finance
+        expected: [[2400]]
+      - as: west
+        expected: [[724]]
+      - as: south
+        expected: [[671]]
+
+  - id: originated_principal_2026
+    question: How much have we originated so far in 2026?
+    metric: originated_principal
+    sql: >-
+      SELECT SUM(principal_amount) AS originated_principal
+      FROM loans
+      WHERE origination_date >= DATE '2026-01-01' AND origination_date < DATE '2027-01-01'
+    cases:
+      - as: finance
+        expected: [[12515000.0]]
+      - as: midwest
+        expected: [[2637400.0]]
+
+  - id: originations_by_month_2026
+    question: Show origination volume by month for 2026.
+    metric: originated_principal
+    sql: >-
+      SELECT CAST(DATE_TRUNC('month', origination_date) AS DATE) AS month,
+             SUM(principal_amount) AS originated_principal
+      FROM loans
+      WHERE origination_date >= DATE '2026-01-01' AND origination_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [["2026-01-01", 1599300.0], ["2026-02-01", 1456000.0], ["2026-03-01", 1642000.0], ["2026-04-01", 1480900.0], ["2026-05-01", 2008500.0], ["2026-06-01", 1482400.0], ["2026-07-01", 1443000.0], ["2026-08-01", 1402900.0]]
+      - as: west
+        expected: [["2026-01-01", 410600.0], ["2026-02-01", 514800.0], ["2026-03-01", 375100.0], ["2026-04-01", 429900.0], ["2026-05-01", 540100.0], ["2026-06-01", 450300.0], ["2026-07-01", 447200.0], ["2026-08-01", 369500.0]]
+
+  - id: originations_by_product
+    question: How many loans and how many dollars have we funded per product?
+    metric: originated_principal
+    sql: >-
+      SELECT product, COUNT(*) AS loans, SUM(principal_amount) AS originated_principal
+      FROM loans
+      GROUP BY product
+      ORDER BY product
+    cases:
+      - as: finance
+        expected: [["auto", 650, 17298500.0], ["debt_consolidation", 541, 11971100.0], ["home_improvement", 299, 9567600.0], ["personal", 910, 12320300.0]]
+      - as: northeast
+        expected: [["auto", 141, 3735600.0], ["debt_consolidation", 130, 3004200.0], ["home_improvement", 63, 1883000.0], ["personal", 192, 2598100.0]]
+
+  - id: originations_by_channel_2025
+    question: Which channel brought in the most volume in 2025?
+    metric: originated_principal
+    sql: >-
+      SELECT channel, SUM(principal_amount) AS originated_principal
+      FROM loans
+      WHERE origination_date >= DATE '2025-01-01' AND origination_date < DATE '2026-01-01'
+      GROUP BY channel
+      ORDER BY originated_principal DESC, channel
+    cases:
+      - as: finance
+        expected: [["branch", 8127900.0], ["online", 7876900.0], ["partner", 2593600.0]]
+      - as: south
+        expected: [["branch", 2648700.0], ["online", 2145000.0], ["partner", 682700.0]]
+
+  - id: originations_by_quarter_2026
+    question: Compare origination volume across the quarters of 2026.
+    metric: originated_principal
+    sql: >-
+      SELECT QUARTER(origination_date) AS quarter, SUM(principal_amount) AS originated_principal
+      FROM loans
+      WHERE origination_date >= DATE '2026-01-01' AND origination_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [[1, 4697300.0], [2, 4971800.0], [3, 2845900.0]]
+      - as: west
+        expected: [[1, 1300500.0], [2, 1420300.0], [3, 816700.0]]
+
+  - id: average_loan_size_by_product
+    question: What is the average loan size for each product?
+    metric: average_loan_size
+    sql: >-
+      SELECT product, AVG(principal_amount) AS average_loan_size
+      FROM loans
+      GROUP BY product
+      ORDER BY product
+    cases:
+      - as: finance
+        expected: [["auto", 26613.076923], ["debt_consolidation", 22127.726433], ["home_improvement", 31998.662207], ["personal", 13538.791209]]
+      - as: west
+        expected: [["auto", 26740.425532], ["debt_consolidation", 20902.97619], ["home_improvement", 31643.037975], ["personal", 13741.868512]]
+
+  - id: top_branches_by_originations
+    question: Which five branches have originated the most?
+    metric: originated_principal
+    sql: >-
+      SELECT b.branch_name, SUM(l.principal_amount) AS originated_principal
+      FROM loans AS l
+      JOIN branches AS b ON b.branch_id = l.branch_id
+      GROUP BY b.branch_name
+      ORDER BY originated_principal DESC, b.branch_name
+      LIMIT 5
+    cases:
+      - as: finance
+        expected: [["Spokane Branch", 5294500.0], ["Austin Branch", 5254900.0], ["Sacramento Branch", 5054400.0], ["Tampa Branch", 4853900.0], ["Savannah Branch", 4694100.0]]
+      - as: south
+        expected: [["Austin Branch", 5254900.0], ["Tampa Branch", 4853900.0], ["Savannah Branch", 4694100.0]]
+
+  - id: long_term_share
+    question: What share of our loans has a term of 60 months or more?
+    sql: >-
+      SELECT CAST(COUNT(*) FILTER (WHERE term_months >= 60) AS DOUBLE) / NULLIF(COUNT(*), 0) AS long_term_share
+      FROM loans
+    cases:
+      - as: finance
+        expected: [[0.412083]]
+      - as: west
+        expected: [[0.425414]]
+
+  # --- lending: the book ----------------------------------------------------------
+  - id: active_loans
+    question: How many loans are on the book right now?
+    metric: active_loans
+    sql: SELECT COUNT(*) AS active_loans FROM loans WHERE status IN ('current', 'delinquent')
+    cases:
+      - as: finance
+        expected: [[2023]]
+      - as: west
+        expected: [[610]]
+
+  - id: outstanding_principal_total
+    question: What is our outstanding principal?
+    metric: outstanding_principal
+    sql: >-
+      SELECT SUM(outstanding_principal) AS outstanding_principal
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+    cases:
+      - as: finance
+        expected: [[30275577.56]]
+      - as: west
+        expected: [[8817592.55]]
+      - as: south
+        expected: [[8877006.38]]
+      - as: midwest
+        expected: [[5947315.19]]
+      - as: northeast
+        expected: [[6633663.44]]
+
+  - id: outstanding_principal_by_region
+    question: Break the portfolio balance down by region.
+    metric: outstanding_principal
+    sql: >-
+      SELECT region, SUM(outstanding_principal) AS outstanding_principal
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY region
+      ORDER BY region
+    cases:
+      - as: finance
+        expected: [["Midwest", 5947315.19], ["Northeast", 6633663.44], ["South", 8877006.38], ["West", 8817592.55]]
+      - as: west
+        expected: [["West", 8817592.55]]
+
+  - id: outstanding_principal_by_product
+    question: How is the book split by product?
+    metric: outstanding_principal
+    sql: >-
+      SELECT product, SUM(outstanding_principal) AS outstanding_principal
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY product
+      ORDER BY product
+    cases:
+      - as: finance
+        expected: [["auto", 9740493.48], ["debt_consolidation", 7153755.89], ["home_improvement", 5949033.65], ["personal", 7432294.54]]
+      - as: south
+        expected: [["auto", 3309519.17], ["debt_consolidation", 1726916.58], ["home_improvement", 1844373.69], ["personal", 1996196.94]]
+
+  - id: outstanding_principal_by_credit_band
+    question: How much do we have outstanding in each credit band?
+    metric: outstanding_principal
+    sql: >-
+      SELECT b.credit_band, SUM(l.outstanding_principal) AS outstanding_principal
+      FROM loans AS l
+      JOIN borrowers AS b ON b.borrower_id = l.borrower_id
+      WHERE l.status IN ('current', 'delinquent')
+      GROUP BY b.credit_band
+      ORDER BY b.credit_band
+    cases:
+      - as: finance
+        expected: [["near_prime", 9991223.86], ["prime", 11154727.28], ["subprime", 4495545.18], ["super_prime", 4634081.24]]
+      - as: south
+        expected: [["near_prime", 2688358.29], ["prime", 3541757.34], ["subprime", 1475077.99], ["super_prime", 1171812.76]]
+
+  - id: loans_by_status
+    question: How many loans are in each status?
+    sql: SELECT status, COUNT(*) AS loans FROM loans GROUP BY status ORDER BY status
+    cases:
+      - as: finance
+        expected: [["charged_off", 84], ["current", 1885], ["delinquent", 138], ["paid_off", 293]]
+      - as: west
+        expected: [["charged_off", 26], ["current", 571], ["delinquent", 39], ["paid_off", 88]]
+
+  - id: largest_active_loans
+    question: List the five largest balances still outstanding.
+    sql: >-
+      SELECT loan_id, product, outstanding_principal
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      ORDER BY outstanding_principal DESC, loan_id
+      LIMIT 5
+    cases:
+      - as: finance
+        expected: [["L-001274", "home_improvement", 57712.06], ["L-002368", "home_improvement", 54379.04], ["L-001369", "home_improvement", 53274.7], ["L-001402", "home_improvement", 53008.33], ["L-001741", "home_improvement", 52368.75]]
+      - as: northeast
+        expected: [["L-001771", "home_improvement", 48055.03], ["L-000917", "home_improvement", 45834.48], ["L-000213", "home_improvement", 44108.63], ["L-000311", "home_improvement", 40967.56], ["L-000063", "home_improvement", 40892.01]]
+
+  - id: weighted_average_apr
+    question: What is the average interest rate on what we have lent?
+    metric: weighted_average_apr
+    sql: >-
+      SELECT SUM(interest_rate * principal_amount) / NULLIF(SUM(principal_amount), 0) AS weighted_average_apr
+      FROM loans
+    cases:
+      - as: finance
+        expected: [[11.590851]]
+      - as: midwest
+        expected: [[12.094232]]
+
+  - id: weighted_average_apr_by_product
+    question: What is the average APR per product?
+    metric: weighted_average_apr
+    sql: >-
+      SELECT product,
+             SUM(interest_rate * principal_amount) / NULLIF(SUM(principal_amount), 0) AS weighted_average_apr
+      FROM loans
+      GROUP BY product
+      ORDER BY product
+    cases:
+      - as: finance
+        expected: [["auto", 9.899783], ["debt_consolidation", 12.616104], ["home_improvement", 10.195251], ["personal", 14.052811]]
+      - as: northeast
+        expected: [["auto", 9.240517], ["debt_consolidation", 12.022107], ["home_improvement", 10.505261], ["personal", 13.895635]]
+
+  # --- lending: credit quality ----------------------------------------------------
+  - id: delinquency_rate_overall
+    question: What is our delinquency rate?
+    metric: delinquency_rate
+    sql: >-
+      SELECT CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0) AS delinquency_rate
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+    cases:
+      - as: finance
+        expected: [[0.068216]]
+      - as: west
+        expected: [[0.063934]]
+      - as: northeast
+        expected: [[0.06982]]
+
+  - id: delinquency_rate_by_product
+    question: What is the delinquency rate by product?
+    metric: delinquency_rate
+    sql: >-
+      SELECT product,
+             CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0) AS delinquency_rate
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY product
+      ORDER BY product
+    cases:
+      - as: finance
+        expected: [["auto", 0.076493], ["debt_consolidation", 0.05423], ["home_improvement", 0.07874], ["personal", 0.067358]]
+      - as: midwest
+        expected: [["auto", 0.081633], ["debt_consolidation", 0.055556], ["home_improvement", 0.065574], ["personal", 0.086667]]
+
+  - id: delinquency_rate_by_region
+    question: Which region has the highest share of loans past due?
+    metric: delinquency_rate
+    sql: >-
+      SELECT region,
+             CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0) AS delinquency_rate
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY region
+      ORDER BY delinquency_rate DESC, region
+    cases:
+      - as: finance
+        expected: [["Midwest", 0.075188], ["Northeast", 0.06982], ["South", 0.066667], ["West", 0.063934]]
+      - as: south
+        expected: [["South", 0.066667]]
+
+  - id: delinquency_rate_by_channel
+    question: Is delinquency worse for loans that came through partners?
+    metric: delinquency_rate
+    sql: >-
+      SELECT channel,
+             CAST(COUNT(*) FILTER (WHERE days_past_due >= 30) AS DOUBLE) / NULLIF(COUNT(*), 0) AS delinquency_rate
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY channel
+      ORDER BY channel
+    cases:
+      - as: finance
+        expected: [["branch", 0.062147], ["online", 0.066746], ["partner", 0.090301]]
+      - as: midwest
+        expected: [["branch", 0.05625], ["online", 0.078212], ["partner", 0.116667]]
+
+  - id: delinquent_balance_share
+    question: What share of our outstanding dollars is delinquent?
+    metric: delinquent_balance_share
+    sql: >-
+      SELECT SUM(CASE WHEN days_past_due >= 30 THEN outstanding_principal ELSE 0 END)
+             / NULLIF(SUM(outstanding_principal), 0) AS delinquent_balance_share
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+    cases:
+      - as: finance
+        expected: [[0.071097]]
+      - as: west
+        expected: [[0.07057]]
+
+  - id: past_due_buckets
+    question: How many active loans are in each past-due bucket?
+    sql: >-
+      SELECT CASE WHEN days_past_due = 0 THEN '0 not past due'
+                  WHEN days_past_due < 30 THEN '1 1-29 days'
+                  WHEN days_past_due < 60 THEN '2 30-59 days'
+                  WHEN days_past_due < 90 THEN '3 60-89 days'
+                  ELSE '4 90+ days' END AS bucket,
+             COUNT(*) AS loans
+      FROM loans
+      WHERE status IN ('current', 'delinquent')
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [["0 not past due", 1739], ["1 1-29 days", 146], ["2 30-59 days", 34], ["3 60-89 days", 34], ["4 90+ days", 70]]
+      - as: midwest
+        expected: [["0 not past due", 337], ["1 1-29 days", 32], ["2 30-59 days", 6], ["3 60-89 days", 7], ["4 90+ days", 17]]
+
+  - id: charge_off_rate_overall
+    question: What is our charge-off rate?
+    metric: charge_off_rate
+    sql: >-
+      SELECT SUM(charged_off_amount) / NULLIF(SUM(principal_amount), 0) AS charge_off_rate
+      FROM loans
+    cases:
+      - as: finance
+        expected: [[0.028535]]
+      - as: south
+        expected: [[0.02535]]
+
+  - id: charge_off_rate_by_credit_band
+    question: What is the loss rate for each credit band?
+    metric: charge_off_rate
+    sql: >-
+      SELECT b.credit_band,
+             SUM(l.charged_off_amount) / NULLIF(SUM(l.principal_amount), 0) AS charge_off_rate
+      FROM loans AS l
+      JOIN borrowers AS b ON b.borrower_id = l.borrower_id
+      GROUP BY b.credit_band
+      ORDER BY b.credit_band
+    cases:
+      - as: finance
+        expected: [["near_prime", 0.03349], ["prime", 0.014362], ["subprime", 0.076735], ["super_prime", 0.000904]]
+      - as: west
+        expected: [["near_prime", 0.032086], ["prime", 0.010767], ["subprime", 0.096836], ["super_prime", 0.0]]
+
+  # --- lending: borrowers ---------------------------------------------------------
+  - id: borrower_count
+    question: How many borrowers do we have on file?
+    metric: borrower_count
+    sql: SELECT COUNT(*) AS borrower_count FROM borrowers
+    cases:
+      - as: finance
+        expected: [[1200]]
+      - as: west
+        expected: [[381]]
+
+  - id: borrowers_by_credit_band
+    question: How are our customers spread across credit bands?
+    metric: borrower_count
+    sql: >-
+      SELECT credit_band, COUNT(*) AS borrower_count
+      FROM borrowers
+      GROUP BY credit_band
+      ORDER BY credit_band
+    cases:
+      - as: finance
+        expected: [["near_prime", 380], ["prime", 442], ["subprime", 193], ["super_prime", 185]]
+      - as: south
+        expected: [["near_prime", 98], ["prime", 136], ["subprime", 65], ["super_prime", 47]]
+
+  - id: borrowers_by_state
+    question: How many borrowers live in each state?
+    metric: borrower_count
+    sql: SELECT state, COUNT(*) AS borrower_count FROM borrowers GROUP BY state ORDER BY state
+    cases:
+      - as: finance
+        expected: [["AZ", 132], ["CA", 116], ["FL", 121], ["GA", 107], ["IL", 86], ["MA", 73], ["MN", 78], ["NY", 95], ["OH", 74], ["PA", 67], ["TX", 118], ["WA", 133]]
+      - as: midwest
+        expected: [["IL", 86], ["MN", 78], ["OH", 74]]
+
+  - id: borrowers_onboarded_by_year
+    question: How many borrowers did we onboard each year?
+    metric: borrower_count
+    sql: >-
+      SELECT YEAR(customer_since) AS year, COUNT(*) AS borrower_count
+      FROM borrowers
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [[2019, 260], [2020, 238], [2021, 223], [2022, 239], [2023, 240]]
+      - as: west
+        expected: [[2019, 84], [2020, 76], [2021, 67], [2022, 77], [2023, 77]]
+
+  - id: borrowers_with_several_loans
+    question: How many borrowers hold two or more loans?
+    sql: >-
+      SELECT COUNT(*) AS borrowers
+      FROM (SELECT borrower_id FROM loans GROUP BY borrower_id HAVING COUNT(*) >= 2) AS repeat_borrowers
+    cases:
+      - as: finance
+        expected: [[718]]
+      - as: northeast
+        expected: [[156]]
+
+  # --- lending: borrower identifiers (compliance only) ------------------------------
+  - id: contacts_for_seriously_delinquent
+    question: Who are the borrowers 90 or more days past due, and how do we reach them?
+    sql: >-
+      SELECT b.first_name, b.last_name, b.email, l.loan_id, l.days_past_due
+      FROM loans AS l
+      JOIN borrowers AS b ON b.borrower_id = l.borrower_id
+      WHERE l.days_past_due >= 90
+      ORDER BY l.days_past_due DESC, l.loan_id
+      LIMIT 10
+    cases:
+      - as: compliance
+        expected: [["Cormac", "Whitlock", "cormac.whitlock434@mail.example", "L-001279", 149], ["Nikhil", "Blackwood", "nikhil.blackwood207@mail.example", "L-002215", 149], ["Delphine", "Abernathy", "delphine.abernathy918@mail.example", "L-001827", 148], ["Bianca", "Okonkwo", "bianca.okonkwo113@mail.example", "L-000004", 147], ["Anselm", "Ashcombe", "anselm.ashcombe795@mail.example", "L-000783", 146], ["Wendell", "Blackwood", "wendell.blackwood915@mail.example", "L-001289", 143], ["Delphine", "Kowalczyk", "delphine.kowalczyk659@mail.example", "L-002096", 143], ["Marisol", "Galloway", "marisol.galloway23@mail.example", "L-000508", 139], ["Callum", "Ashcombe", "callum.ashcombe1180@mail.example", "L-000754", 139], ["Delphine", "Zielinski", "delphine.zielinski905@mail.example", "L-001144", 139]]
+
+  - id: borrowers_born_before_1960
+    question: How many borrowers were born before 1960?
+    sql: SELECT COUNT(*) AS borrowers FROM borrowers WHERE date_of_birth < DATE '1960-01-01'
+    cases:
+      - as: compliance
+        expected: [[224]]
+
+  # --- servicing: payments --------------------------------------------------------
+  - id: cash_collected_2026
+    question: How much cash have we collected in 2026?
+    metric: cash_collected
+    sql: >-
+      SELECT SUM(amount_paid) AS cash_collected
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+    cases:
+      - as: finance
+        expected: [[10117751.87]]
+      - as: west
+        expected: [[2947864.8]]
+
+  - id: cash_collected_by_month_2026
+    question: Show collections by month this year.
+    metric: cash_collected
+    sql: >-
+      SELECT CAST(DATE_TRUNC('month', due_date) AS DATE) AS month, SUM(amount_paid) AS cash_collected
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [["2026-01-01", 1077615.55], ["2026-02-01", 1093461.35], ["2026-03-01", 1110575.62], ["2026-04-01", 1129150.13], ["2026-05-01", 1146625.8], ["2026-06-01", 1166443.51], ["2026-07-01", 1161330.73], ["2026-08-01", 1157600.03], ["2026-09-01", 1074949.15]]
+      - as: south
+        expected: [["2026-01-01", 319415.07], ["2026-02-01", 324958.77], ["2026-03-01", 335093.74], ["2026-04-01", 334958.19], ["2026-05-01", 340164.84], ["2026-06-01", 347243.73], ["2026-07-01", 347408.5], ["2026-08-01", 346087.58], ["2026-09-01", 318034.59]]
+
+  - id: cash_collected_by_product
+    question: How much cash has each product brought in?
+    metric: cash_collected
+    sql: >-
+      SELECT l.product, SUM(p.amount_paid) AS cash_collected
+      FROM payments AS p
+      JOIN loans AS l ON l.loan_id = p.loan_id
+      GROUP BY l.product
+      ORDER BY l.product
+    cases:
+      - as: finance
+        expected: [["auto", 8099797.7], ["debt_consolidation", 5541914.73], ["home_improvement", 3833167.95], ["personal", 5851439.61]]
+      - as: south
+        expected: [["auto", 2406914.97], ["debt_consolidation", 1507737.76], ["home_improvement", 1204754.39], ["personal", 1612803.25]]
+
+  - id: collection_rate_overall
+    question: What is our collection rate?
+    metric: collection_rate
+    sql: SELECT SUM(amount_paid) / NULLIF(SUM(amount_due), 0) AS collection_rate FROM payments
+    cases:
+      - as: finance
+        expected: [[0.97797]]
+      - as: midwest
+        expected: [[0.978785]]
+
+  - id: on_time_payment_rate
+    question: What share of payments arrive on time?
+    metric: on_time_payment_rate
+    sql: >-
+      SELECT CAST(COUNT(*) FILTER (WHERE status = 'on_time') AS DOUBLE) / NULLIF(COUNT(*), 0) AS on_time_payment_rate
+      FROM payments
+    cases:
+      - as: finance
+        expected: [[0.903763]]
+      - as: west
+        expected: [[0.905906]]
+      - as: northeast
+        expected: [[0.905901]]
+
+  - id: on_time_payment_rate_by_month_2026
+    question: How has the on-time rate moved month by month in 2026?
+    metric: on_time_payment_rate
+    sql: >-
+      SELECT CAST(DATE_TRUNC('month', due_date) AS DATE) AS month,
+             CAST(COUNT(*) FILTER (WHERE status = 'on_time') AS DOUBLE) / NULLIF(COUNT(*), 0) AS on_time_payment_rate
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [["2026-01-01", 0.897288], ["2026-02-01", 0.914141], ["2026-03-01", 0.904736], ["2026-04-01", 0.912271], ["2026-05-01", 0.902491], ["2026-06-01", 0.906106], ["2026-07-01", 0.884364], ["2026-08-01", 0.866239], ["2026-09-01", 0.801367]]
+      - as: south
+        expected: [["2026-01-01", 0.907071], ["2026-02-01", 0.924901], ["2026-03-01", 0.900952], ["2026-04-01", 0.91028], ["2026-05-01", 0.896869], ["2026-06-01", 0.910394], ["2026-07-01", 0.881119], ["2026-08-01", 0.862543], ["2026-09-01", 0.812069]]
+
+  - id: missed_payments_2026
+    question: How many payments were missed in 2026?
+    metric: missed_payments
+    sql: >-
+      SELECT COUNT(*) AS missed_payments
+      FROM payments
+      WHERE status = 'missed' AND due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+    cases:
+      - as: finance
+        expected: [[687]]
+      - as: west
+        expected: [[206]]
+
+  - id: interest_income_by_quarter_2026
+    question: What was interest income in each quarter of 2026?
+    metric: interest_income
+    sql: >-
+      SELECT QUARTER(due_date) AS quarter, SUM(interest_paid) AS interest_income
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+      GROUP BY 1
+      ORDER BY 1
+    cases:
+      - as: finance
+        expected: [[1, 801722.22], [2, 831192.33], [3, 807427.65]]
+      - as: midwest
+        expected: [[1, 156444.23], [2, 160757.41], [3, 159280.46]]
+
+  - id: late_fee_income_2026
+    question: How much have we charged in late fees this year?
+    metric: late_fee_income
+    sql: >-
+      SELECT SUM(late_fee) AS late_fee_income
+      FROM payments
+      WHERE due_date >= DATE '2026-01-01' AND due_date < DATE '2027-01-01'
+    cases:
+      - as: finance
+        expected: [[36395.0]]
+      - as: northeast
+        expected: [[7917.0]]
+
+  - id: payments_by_method
+    question: How do borrowers pay? Count and dollars per payment method.
+    metric: cash_collected
+    sql: >-
+      SELECT method, COUNT(*) AS payments, SUM(amount_paid) AS cash_collected
+      FROM payments
+      WHERE status <> 'missed'
+      GROUP BY method
+      ORDER BY method
+    cases:
+      - as: finance
+        expected: [["ach", 22451, 14067590.24], ["card", 11070, 6894954.3], ["check", 3737, 2363775.45]]
+      - as: west
+        expected: [["ach", 6767, 4160722.23], ["card", 3270, 2000924.65], ["check", 1163, 715729.76]]
+
+  - id: average_days_late
+    question: When a payment is late, how late is it on average?
+    sql: SELECT AVG(CAST(days_late AS DOUBLE)) AS average_days_late FROM payments WHERE status = 'late'
+    cases:
+      - as: finance
+        expected: [[13.037324]]
+      - as: west
+        expected: [[13.015644]]
+
+  # --- servicing: hardship plans (finance and compliance only) ----------------------
+  - id: active_hardship_plans
+    question: How many hardship plans are active?
+    metric: active_hardship_plans
+    sql: SELECT COUNT(*) AS active_hardship_plans FROM hardship_plans WHERE status = 'active'
+    cases:
+      - as: finance
+        expected: [[50]]
+      - as: compliance
+        expected: [[50]]
+
+  - id: hardship_plans_by_type
+    question: How many plans of each type have we agreed, and how many are still active?
+    metric: active_hardship_plans
+    sql: >-
+      SELECT plan_type, COUNT(*) AS plans, COUNT(*) FILTER (WHERE status = 'active') AS active_plans
+      FROM hardship_plans
+      GROUP BY plan_type
+      ORDER BY plan_type
+    cases:
+      - as: finance
+        expected: [["deferral", 51, 16], ["reduced_payment", 51, 20], ["term_extension", 37, 14]]
+
+  - id: hardship_relief_by_region
+    question: How much monthly payment relief are we giving on active plans, per region?
+    sql: >-
+      SELECT region, SUM(monthly_relief_amount) AS monthly_relief
+      FROM hardship_plans
+      WHERE status = 'active'
+      GROUP BY region
+      ORDER BY region
+    cases:
+      - as: finance
+        expected: [["Midwest", 1880.0], ["Northeast", 2730.0], ["South", 3520.0], ["West", 2780.0]]
+
+  - id: outstanding_on_active_hardship
+    question: How much principal is outstanding on loans with an active hardship plan?
+    sql: >-
+      SELECT SUM(l.outstanding_principal) AS outstanding_principal
+      FROM hardship_plans AS h
+      JOIN loans AS l ON l.loan_id = h.loan_id
+      WHERE h.status = 'active'
+    cases:
+      - as: finance
+        expected: [[895202.3]]
